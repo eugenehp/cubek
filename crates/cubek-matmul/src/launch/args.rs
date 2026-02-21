@@ -1,5 +1,6 @@
 use std::marker::PhantomData;
 
+use cubecl::prelude::*;
 use cubecl::std::{
     CubeOption, CubeOptionArgs, CubeOptionExpand,
     tensor::{
@@ -7,10 +8,6 @@ use cubecl::std::{
         launch::ViewArg,
         layout::{Coords1d, VirtualLayout, VirtualLayoutLaunch},
     },
-};
-use cubecl::{
-    prelude::*,
-    zspace::{metadata::Metadata, shape, strides},
 };
 use cubecl::{server::TensorMapMeta, unexpanded};
 
@@ -35,14 +32,8 @@ pub type InputArg<MA> =
 /// Output argument
 pub type OutputArg<MA> = <MA as MatmulArgs>::Output<NumericExpand<2>>;
 
-/// Config argument
-pub type ConfigArg<MA> = <MA as MatmulArgs>::Config;
-
 /// Input runtime argument
 pub type InputRuntimeArg<'a, MA, R> = <InputArg<MA> as LaunchArg>::RuntimeArg<'a, R>;
-
-/// Config runtime argument
-pub type ConfigRuntimeArg<'a, MA, R> = <ConfigArg<MA> as LaunchArg>::RuntimeArg<'a, R>;
 
 /// Output runtime argument
 pub type OutputRuntimeArg<'a, MA, R> = <OutputArg<MA> as LaunchArg>::RuntimeArg<'a, R>;
@@ -51,7 +42,7 @@ pub type BatchedCoords = (usize, u32, u32);
 
 /// Create the input runtime arguments for a matmul kernel that works on concrete inputs and
 /// output (not fused).
-pub trait ConcreteInputsFactory<A: Routine<()>>: LaunchArg {
+pub trait ConcreteInputsFactory<A: Routine>: LaunchArg {
     #[allow(clippy::too_many_arguments)]
     fn create<'a, R: Runtime>(
         client: &ComputeClient<R>,
@@ -66,7 +57,7 @@ pub trait ConcreteInputsFactory<A: Routine<()>>: LaunchArg {
 
 /// Create the output runtime argument for a matmul kernel that works on concrete inputs and
 /// output (not fused).
-pub trait ConcreteOutputFactory<A: Routine<()>>: LaunchArg {
+pub trait ConcreteOutputFactory<A: Routine>: LaunchArg {
     #[allow(clippy::too_many_arguments)]
     fn create<'a, R: Runtime>(
         client: &ComputeClient<R>,
@@ -78,9 +69,6 @@ pub trait ConcreteOutputFactory<A: Routine<()>>: LaunchArg {
     ) -> Self::RuntimeArg<'a, R>;
 }
 
-pub trait RuntimeConfig: LaunchArg + CubeType + Clone + Send + Sync {}
-impl<T: LaunchArg + CubeType + Clone + Send + Sync> RuntimeConfig for T {}
-
 #[cube]
 /// Arguments for the matrix multiplication algorithm.
 pub trait MatmulArgs: Send + Sync + 'static + Clone {
@@ -88,10 +76,7 @@ pub trait MatmulArgs: Send + Sync + 'static + Clone {
     type Input<Lhs: Numeric, Rhs: Numeric, EO: Numeric>: LaunchArg + CubeType;
 
     /// Type used for the output.
-    type Output<EO: Numeric>: LaunchArg + CubeType;
-
-    /// Type used for runtime configuration.
-    type Config: RuntimeConfig;
+    type Output<EO: Numeric>: LaunchArg + LaunchArg + CubeType;
 
     /// Inner state that is used to create tensor inputs and
     /// tensor outputs.
@@ -101,7 +86,6 @@ pub trait MatmulArgs: Send + Sync + 'static + Clone {
     fn init_state<Lhs: Numeric, Rhs: Numeric, EO: Numeric>(
         input: &Self::Input<Lhs, Rhs, EO>,
         output: &mut Self::Output<EO>,
-        config: Self::Config,
         #[comptime] lhs_layout_config: GlobalLayoutConfig,
         #[comptime] rhs_layout_config: GlobalLayoutConfig,
         #[comptime] out_layout_config: GlobalLayoutConfig,
@@ -151,12 +135,6 @@ pub trait MatmulArgs: Send + Sync + 'static + Clone {
     ) -> usize {
         unexpanded!()
     }
-
-    fn runtime_config<Lhs: Numeric, Rhs: Numeric, EO: Numeric>(
-        _state: &Self::State<Lhs, Rhs, EO>,
-    ) -> Self::Config {
-        unexpanded!()
-    }
 }
 
 #[derive(Clone, Copy)]
@@ -170,9 +148,7 @@ pub enum TensorInputIdent {
 /// Type implementing [MatmulArgs] where all inputs and the output are materialized tensors.
 ///
 /// Other types might implement [MatmulArgs] for fused matrix multiplication kernels.
-pub struct TensorArgs<Config: RuntimeConfig = ()> {
-    _config: PhantomData<Config>,
-}
+pub struct TensorArgs;
 
 #[derive(CubeLaunch, CubeType, Clone, Copy)]
 /// Input representation for [TensorArgs] implementing [MatmulArgs].
@@ -188,7 +164,7 @@ pub struct TensorInputs<Lhs: Numeric, Rhs: Numeric, Acc: Numeric> {
     acc_batch: CubeOption<VirtualLayout<Coords1d, Coords1d>>,
 }
 
-impl<Lhs: Numeric, Rhs: Numeric, Acc: Numeric, A: Routine<()>> ConcreteInputsFactory<A>
+impl<Lhs: Numeric, Rhs: Numeric, Acc: Numeric, A: Routine> ConcreteInputsFactory<A>
     for TensorInputs<Lhs, Rhs, Acc>
 {
     fn create<'a, R: Runtime>(
@@ -251,7 +227,7 @@ pub struct TensorOutput<EG: Numeric> {
     batch: VirtualLayout<Coords1d, Coords1d>,
 }
 
-impl<EG: Numeric, A: Routine<()>> ConcreteOutputFactory<A> for TensorOutput<EG> {
+impl<EG: Numeric, A: Routine> ConcreteOutputFactory<A> for TensorOutput<EG> {
     fn create<'a, R: Runtime>(
         client: &ComputeClient<R>,
         out: &'a TensorHandleRef<'a, R>,
@@ -272,22 +248,20 @@ impl<EG: Numeric, A: Routine<()>> ConcreteOutputFactory<A> for TensorOutput<EG> 
 }
 
 #[cube]
-impl<Config: RuntimeConfig> MatmulArgs for TensorArgs<Config> {
+impl MatmulArgs for TensorArgs {
     type Output<EO: Numeric> = TensorOutput<EO>;
     type Input<Lhs: Numeric, Rhs: Numeric, EO: Numeric> = TensorInputs<Lhs, Rhs, EO>;
-    type Config = Config;
     type State<Lhs: Numeric, Rhs: Numeric, EO: Numeric> =
-        (TensorInputs<Lhs, Rhs, EO>, TensorOutput<EO>, Config);
+        (TensorInputs<Lhs, Rhs, EO>, TensorOutput<EO>);
 
     fn init_state<Lhs: Numeric, Rhs: Numeric, EO: Numeric>(
         input: &Self::Input<Lhs, Rhs, EO>,
         output: &mut Self::Output<EO>,
-        config: Self::Config,
         #[comptime] _lhs_layout_config: GlobalLayoutConfig,
         #[comptime] _rhs_layout_config: GlobalLayoutConfig,
         #[comptime] _out_layout_config: GlobalLayoutConfig,
     ) -> Self::State<Lhs, Rhs, EO> {
-        (*input, *output, config)
+        (*input, *output)
     }
 
     fn view_lhs<Lhs: Numeric, Rhs: Numeric, EO: Numeric>(
@@ -344,21 +318,13 @@ impl<Config: RuntimeConfig> MatmulArgs for TensorArgs<Config> {
     ) -> usize {
         state.1.batch.to_source_pos(batch)
     }
-
-    fn runtime_config<Lhs: Numeric, Rhs: Numeric, EO: Numeric>(
-        state: &Self::State<Lhs, Rhs, EO>,
-    ) -> Self::Config {
-        state.2.clone()
-    }
 }
 
 #[derive(Clone)]
 /// Type implementing [MatmulArgs] where all inputs and the output are materialized tensor maps.
 ///
 /// Other types might implement [MatmulArgs] for fused matrix multiplication kernels.
-pub struct TensorMapArgs<Config: RuntimeConfig = ()> {
-    _config: PhantomData<Config>,
-}
+pub struct TensorMapArgs;
 
 #[derive(CubeLaunch, CubeType, Clone, Copy)]
 /// Input representation for [TensorArgs] implementing [MatmulArgs].
@@ -373,7 +339,7 @@ pub struct TensorMapInputs<Lhs: Numeric, Rhs: Numeric, EO: Numeric> {
     pub acc_batch: CubeOption<VirtualLayout<Coords1d, Coords1d>>,
 }
 
-impl<Lhs: Numeric, Rhs: Numeric, EO: Numeric, A: Routine<(), Blueprint = TilingBlueprint>>
+impl<Lhs: Numeric, Rhs: Numeric, EO: Numeric, A: Routine<Blueprint = TilingBlueprint>>
     ConcreteInputsFactory<A> for TensorMapInputs<Lhs, Rhs, EO>
 {
     fn create<'a, R: Runtime>(
@@ -399,62 +365,62 @@ impl<Lhs: Numeric, Rhs: Numeric, EO: Numeric, A: Routine<(), Blueprint = TilingB
         let stage_size_lhs = match blueprint.swizzle_modes.lhs {
             SwizzleMode::None => match problem.lhs_layout {
                 definition::MatrixLayout::RowMajor => {
-                    shape![1, stage_m as usize, tiling_scheme.tile_size.k as usize]
+                    vec![1, stage_m, tiling_scheme.tile_size.k]
                 }
                 definition::MatrixLayout::ColMajor => {
-                    shape![1, stage_k as usize, tiling_scheme.tile_size.m as usize]
+                    vec![1, stage_k, tiling_scheme.tile_size.m]
                 }
             },
             _ => match problem.lhs_layout {
                 definition::MatrixLayout::RowMajor => {
-                    shape![1, stage_m as usize, stage_k as usize]
+                    vec![1, stage_m, stage_k]
                 }
                 definition::MatrixLayout::ColMajor => {
-                    shape![1, stage_k as usize, stage_m as usize]
+                    vec![1, stage_k, stage_m]
                 }
             },
         };
         let stage_size_rhs = match blueprint.swizzle_modes.rhs {
             SwizzleMode::None => match problem.rhs_layout {
                 definition::MatrixLayout::RowMajor => {
-                    shape![1, stage_k as usize, tiling_scheme.tile_size.n as usize]
+                    vec![1, stage_k, tiling_scheme.tile_size.n]
                 }
                 definition::MatrixLayout::ColMajor => {
-                    shape![1, stage_n as usize, tiling_scheme.tile_size.k as usize]
+                    vec![1, stage_n, tiling_scheme.tile_size.k]
                 }
             },
             _ => match problem.rhs_layout {
                 definition::MatrixLayout::RowMajor => {
-                    shape![1, stage_k as usize, stage_n as usize]
+                    vec![1, stage_k, stage_n]
                 }
                 definition::MatrixLayout::ColMajor => {
-                    shape![1, stage_n as usize, stage_k as usize]
+                    vec![1, stage_n, stage_k]
                 }
             },
         };
 
         let lhs_rank = lhs.shape.len();
-        let mut lhs_shape = shape![
+        let mut lhs_shape = vec![
             problem.lhs_batches.iter().product(),
             lhs.shape[lhs_rank - 2],
             lhs.shape[lhs_rank - 1],
         ];
         let mut lhs_strides = if lhs_rank > 2 {
-            lhs.strides[lhs_rank - 3..].into()
+            lhs.strides[lhs_rank - 3..].to_vec()
         } else {
-            strides![lhs.strides[0], lhs.strides[1]]
+            vec![lhs.strides[0], lhs.strides[1]]
         };
 
         let rhs_rank = rhs.shape.len();
-        let mut rhs_shape = shape![
+        let mut rhs_shape = vec![
             problem.rhs_batches.iter().product(),
             rhs.shape[rhs_rank - 2],
             rhs.shape[rhs_rank - 1],
         ];
         let mut rhs_strides = if rhs_rank > 2 {
-            rhs.strides[rhs_rank - 3..].into()
+            rhs.strides[rhs_rank - 3..].to_vec()
         } else {
-            strides![rhs.strides[0], rhs.strides[1]]
+            vec![rhs.strides[0], rhs.strides[1]]
         };
 
         let mut lhs_transposed = false;
@@ -486,6 +452,18 @@ impl<Lhs: Numeric, Rhs: Numeric, EO: Numeric, A: Routine<(), Blueprint = TilingB
             rhs_strides.insert(0, stride);
         }
 
+        fn swizzle(mode: SwizzleMode) -> TensorMapSwizzle {
+            match mode {
+                SwizzleMode::None => TensorMapSwizzle::None,
+                SwizzleMode::B32 => TensorMapSwizzle::B32,
+                SwizzleMode::B64 => TensorMapSwizzle::B64,
+                SwizzleMode::B128 => TensorMapSwizzle::B128,
+            }
+        }
+
+        let swizzle_lhs = swizzle(blueprint.swizzle_modes.lhs);
+        let swizzle_rhs = swizzle(blueprint.swizzle_modes.rhs);
+
         // f32 gets remapped to tf32 for the tensor map just to ensure CUDA loads them correctly.
         // It shouldn't matter, but it's better to be safe.
         let lhs_elem = if dtypes.lhs_stage == f32::as_type_native_unchecked() {
@@ -503,10 +481,12 @@ impl<Lhs: Numeric, Rhs: Numeric, EO: Numeric, A: Routine<(), Blueprint = TilingB
             format: TensorMapFormat::Tiled(TiledArgs {
                 tile_size: stage_size_lhs,
             }),
-            metadata: Metadata::new(lhs_shape.clone(), lhs_strides),
-            elem_stride: strides![1, 1, 1],
+            rank: 3,
+            shape: lhs_shape.clone(),
+            strides: lhs_strides,
+            elem_stride: vec![1, 1, 1],
             interleave: TensorMapInterleave::None,
-            swizzle: blueprint.swizzle_modes.lhs.into(),
+            swizzle: swizzle_lhs,
             prefetch: TensorMapPrefetch::None,
             oob_fill: OobFill::Zero,
             storage_ty: lhs_elem,
@@ -516,10 +496,12 @@ impl<Lhs: Numeric, Rhs: Numeric, EO: Numeric, A: Routine<(), Blueprint = TilingB
             format: TensorMapFormat::Tiled(TiledArgs {
                 tile_size: stage_size_rhs,
             }),
-            metadata: Metadata::new(rhs_shape.clone(), rhs_strides),
-            elem_stride: strides![1, 1, 1],
+            rank: 3,
+            shape: rhs_shape.clone(),
+            strides: rhs_strides,
+            elem_stride: vec![1, 1, 1],
             interleave: TensorMapInterleave::None,
-            swizzle: blueprint.swizzle_modes.rhs.into(),
+            swizzle: swizzle_rhs,
             prefetch: TensorMapPrefetch::None,
             oob_fill: OobFill::Zero,
             storage_ty: rhs_elem,
@@ -563,22 +545,20 @@ impl<Lhs: Numeric, Rhs: Numeric, EO: Numeric, A: Routine<(), Blueprint = TilingB
 }
 
 #[cube]
-impl<Config: RuntimeConfig> MatmulArgs for TensorMapArgs<Config> {
+impl MatmulArgs for TensorMapArgs {
     type Input<Lhs: Numeric, Rhs: Numeric, EO: Numeric> = TensorMapInputs<Lhs, Rhs, EO>;
     type Output<EO: Numeric> = TensorOutput<EO>;
-    type Config = Config;
     type State<Lhs: Numeric, Rhs: Numeric, EO: Numeric> =
-        (TensorMapInputs<Lhs, Rhs, EO>, TensorOutput<EO>, Config);
+        (TensorMapInputs<Lhs, Rhs, EO>, TensorOutput<EO>);
 
     fn init_state<Lhs: Numeric, Rhs: Numeric, EO: Numeric>(
         input: &Self::Input<Lhs, Rhs, EO>,
         output: &mut Self::Output<EO>,
-        config: Self::Config,
         #[comptime] _lhs_layout_config: GlobalLayoutConfig,
         #[comptime] _rhs_layout_config: GlobalLayoutConfig,
         #[comptime] _out_layout_config: GlobalLayoutConfig,
     ) -> Self::State<Lhs, Rhs, EO> {
-        (*input, *output, config)
+        (*input, *output)
     }
 
     fn view_lhs<Lhs: Numeric, Rhs: Numeric, EO: Numeric>(
@@ -634,11 +614,5 @@ impl<Config: RuntimeConfig> MatmulArgs for TensorMapArgs<Config> {
         batch: usize,
     ) -> usize {
         state.1.batch.to_source_pos(batch)
-    }
-
-    fn runtime_config<Lhs: Numeric, Rhs: Numeric, EO: Numeric>(
-        state: &Self::State<Lhs, Rhs, EO>,
-    ) -> Self::Config {
-        state.2.clone()
     }
 }

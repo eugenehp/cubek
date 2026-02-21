@@ -1,9 +1,6 @@
 use cubecl::{
-    CubeCount, CubeDim, Runtime,
-    client::ComputeClient,
-    ir::{AddressType, DeviceProperties},
-    quant::scheme::QuantLevel,
-    server::LaunchError,
+    CubeCount, CubeDim, Runtime, client::ComputeClient, ir::DeviceProperties,
+    quant::scheme::QuantLevel, server::LaunchError,
 };
 
 use crate::{
@@ -14,13 +11,12 @@ use crate::{
             naive::{NaiveMatmul, NaiveMatmulConfig, matmul_entry},
         },
         global::memory::GlobalLayoutConfig,
-        stage::NumStages,
     },
     definition::{
         Blueprint, CubeMappingLaunch, MatmulElems, MatmulLineSizes, MatmulPrecision, MatmulProblem,
         MatmulSetupError, MatrixLayout,
     },
-    launch::{ConfigRuntimeArg, InputRuntimeArg, MatmulArgs, OutputRuntimeArg},
+    launch::{InputRuntimeArg, MatmulArgs, OutputRuntimeArg},
 };
 
 /// Simple partitioned batch matmul family for any precision
@@ -57,7 +53,7 @@ impl Blueprint for NaiveBlueprint {
     }
 }
 
-impl BatchMatmulFamily<()> for NaiveBatchMatmulFamily {
+impl BatchMatmulFamily for NaiveBatchMatmulFamily {
     type Matmul<MP: MatmulPrecision> = NaiveMatmul<MP>;
     type Config = NaiveMatmulConfig;
     type Blueprint = NaiveBlueprint;
@@ -71,18 +67,12 @@ impl BatchMatmulFamily<()> for NaiveBatchMatmulFamily {
         Ok(NaiveMatmulConfig {})
     }
 
-    fn num_stages() -> NumStages {
-        (1, 1).into()
-    }
-
-    unsafe fn launch_unchecked<'a, MA: MatmulArgs<Config = ()>, R: Runtime>(
+    unsafe fn launch_unchecked<'a, MA: MatmulArgs, R: Runtime>(
         client: &ComputeClient<R>,
         cube_dim: CubeDim,
         cube_count: CubeCount,
-        address_type: AddressType,
         input: InputRuntimeArg<'a, MA, R>,
         output: OutputRuntimeArg<'a, MA, R>,
-        _config: ConfigRuntimeArg<'a, MA, R>,
         cube_mapping: CubeMappingLaunch<'a, R>,
         blueprint: NaiveBlueprint,
         dtypes: &MatmulElems,
@@ -92,10 +82,8 @@ impl BatchMatmulFamily<()> for NaiveBatchMatmulFamily {
                 client,
                 cube_count,
                 cube_dim,
-                address_type,
                 input,
                 output,
-                (),
                 cube_mapping,
                 blueprint,
                 [dtypes.lhs_global, dtypes.rhs_global, dtypes.acc_global],

@@ -4,11 +4,7 @@ use crate::{
     components::global::memory::ViewDirection,
     definition::{MatmulGlobalElems, MatmulProblemSize},
 };
-use cubecl::{
-    prelude::*,
-    quant::scheme::QuantScheme,
-    zspace::{Shape, Strides, strides},
-};
+use cubecl::{prelude::*, quant::scheme::QuantScheme};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug)]
@@ -22,25 +18,25 @@ pub struct MatmulProblem {
     pub k: usize,
 
     /// Batch shape for Lhs tensor
-    pub lhs_batches: Shape,
+    pub lhs_batches: Vec<usize>,
     /// Batch shape for Rhs tensor
-    pub rhs_batches: Shape,
+    pub rhs_batches: Vec<usize>,
     /// Batch shape for Out tensor
-    pub out_batches: Shape,
+    pub out_batches: Vec<usize>,
 
     /// Shape of Lhs tensor
-    pub lhs_shape: Shape,
+    pub lhs_shape: Vec<usize>,
     /// Shape of Rhs tensor
-    pub rhs_shape: Shape,
+    pub rhs_shape: Vec<usize>,
     /// Shape of Out tensor
-    pub out_shape: Shape,
+    pub out_shape: Vec<usize>,
 
     /// Strides for the Lhs tensor
-    pub lhs_strides: Strides,
+    pub lhs_strides: Vec<usize>,
     /// Strides for the Rhs tensor
-    pub rhs_strides: Strides,
+    pub rhs_strides: Vec<usize>,
     /// Strides for the Out tensor
-    pub out_strides: Strides,
+    pub out_strides: Vec<usize>,
 
     /// Memory layout of the Lhs matrix.
     pub lhs_layout: MatrixLayout,
@@ -55,22 +51,18 @@ pub struct MatmulProblem {
     pub rhs_scheme: Option<QuantScheme>,
 
     pub global_dtypes: MatmulGlobalElems,
-
-    /// Address type, defined by the max of each handle's `required_address_type`
-    pub address_type: AddressType,
 }
 
 impl MatmulProblem {
     #[allow(clippy::too_many_arguments)]
     pub fn from_shapes_and_strides(
-        lhs_shape: Shape,
-        rhs_shape: Shape,
-        out_shape: Shape,
-        lhs_strides: Strides,
-        rhs_strides: Strides,
-        out_strides: Strides,
+        lhs_shape: Vec<usize>,
+        rhs_shape: Vec<usize>,
+        out_shape: Vec<usize>,
+        lhs_strides: Vec<usize>,
+        rhs_strides: Vec<usize>,
+        out_strides: Vec<usize>,
         global_dtypes: MatmulGlobalElems,
-        address_type: AddressType,
         lhs_scheme: Option<&QuantScheme>,
         rhs_scheme: Option<&QuantScheme>,
     ) -> Self {
@@ -83,9 +75,9 @@ impl MatmulProblem {
             m: lhs_shape[rank - 2],
             n: rhs_shape[rank - 1],
             k: lhs_shape[rank - 1],
-            lhs_batches: lhs_shape[..lhs_shape.len() - 2].into(),
-            rhs_batches: rhs_shape[..rhs_shape.len() - 2].into(),
-            out_batches: out_shape[..out_shape.len() - 2].into(),
+            lhs_batches: lhs_shape[..lhs_shape.len() - 2].to_vec(),
+            rhs_batches: rhs_shape[..rhs_shape.len() - 2].to_vec(),
+            out_batches: out_shape[..out_shape.len() - 2].to_vec(),
             lhs_shape,
             rhs_shape,
             out_shape,
@@ -98,7 +90,6 @@ impl MatmulProblem {
             lhs_scheme: lhs_scheme.copied(),
             rhs_scheme: rhs_scheme.copied(),
             global_dtypes,
-            address_type,
         }
     }
 
@@ -107,17 +98,16 @@ impl MatmulProblem {
         m: usize,
         n: usize,
         k: usize,
-        lhs_batches: Shape,
-        rhs_batches: Shape,
+        lhs_batches: Vec<usize>,
+        rhs_batches: Vec<usize>,
         lhs_layout: MatrixLayout,
         rhs_layout: MatrixLayout,
         out_layout: MatrixLayout,
         lhs_scheme: Option<QuantScheme>,
         rhs_scheme: Option<QuantScheme>,
         global_dtypes: MatmulGlobalElems,
-        address_type: AddressType,
     ) -> Self {
-        fn broadcast_batches(lhs: &[usize], rhs: &[usize]) -> Option<Shape> {
+        fn broadcast_batches(lhs: &[usize], rhs: &[usize]) -> Option<Vec<usize>> {
             let max_len = max(lhs.len(), rhs.len());
             let lhs_padded = std::iter::repeat_n(1, max_len - lhs.len()).chain(lhs.iter().cloned());
 
@@ -135,12 +125,12 @@ impl MatmulProblem {
                 .collect()
         }
 
-        let out_batches =
+        let out_batches: Vec<usize> =
             broadcast_batches(&lhs_batches, &rhs_batches).expect("Batches should match");
 
-        let lhs_shape: Shape = lhs_batches.iter().cloned().chain([m, k]).collect();
-        let rhs_shape: Shape = rhs_batches.iter().cloned().chain([k, n]).collect();
-        let out_shape: Shape = out_batches.iter().cloned().chain([m, n]).collect();
+        let lhs_shape: Vec<usize> = lhs_batches.iter().cloned().chain(vec![m, k]).collect();
+        let rhs_shape: Vec<usize> = rhs_batches.iter().cloned().chain(vec![k, n]).collect();
+        let out_shape: Vec<usize> = out_batches.iter().cloned().chain(vec![m, n]).collect();
 
         let lhs_strides = lhs_layout.to_strides(&lhs_shape);
         let rhs_strides = rhs_layout.to_strides(&rhs_shape);
@@ -165,7 +155,6 @@ impl MatmulProblem {
             lhs_scheme,
             rhs_scheme,
             global_dtypes,
-            address_type,
         }
     }
 
@@ -316,11 +305,11 @@ impl MatrixLayout {
         );
     }
 
-    pub fn to_strides(&self, shape: &[usize]) -> Strides {
+    pub fn to_strides(&self, shape: &[usize]) -> Vec<usize> {
         assert!(shape.len() >= 2, "Shape must have at least 2 dimensions");
 
         let n = shape.len();
-        let mut strides = strides![0; n];
+        let mut strides = vec![0; n];
 
         // Start with contiguous layout for last two dims
         match self {

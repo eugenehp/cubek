@@ -1,8 +1,8 @@
 use crate::suite::assert_result;
+use cubecl::frontend::CubePrimitive;
+use cubecl::prelude::TensorHandleRef;
 use cubecl::std::tensor::TensorHandle;
 use cubecl::{Runtime, client};
-use cubecl::{frontend::CubePrimitive, ir::AddressType};
-use cubecl::{prelude::TensorHandleRef, zspace::shape};
 use cubek_matmul::launch::launch_naive;
 
 use crate::suite::layout_to_stride_spec;
@@ -10,7 +10,7 @@ use cubek_matmul::definition::{MatmulElems, MatmulIdent, MatmulProblem};
 use cubek_matmul::definition::{MatmulGlobalElems, MatrixLayout};
 use cubek_matmul::launch::MatmulInputHandleRef;
 use cubek_matmul::routines::naive;
-use cubek_test_utils::{BaseInputSpec, DataKind, Distribution, TestInput};
+use cubek_test_utils::{Distribution, SimpleInputSpec, TestInput};
 
 type TestRuntime = cubecl::TestRuntime;
 
@@ -30,15 +30,14 @@ impl MatmulTestCase {
             self.m,
             self.n,
             self.k,
-            shape![self.batch],
-            shape![self.batch],
+            vec![self.batch],
+            vec![self.batch],
             self.lhs_layout,
             self.rhs_layout,
             MatrixLayout::RowMajor,
             None,
             None,
             self.elems,
-            AddressType::U32,
         )
     }
 }
@@ -152,36 +151,31 @@ fn test_naive(case: MatmulTestCase) {
     let client = TestRuntime::client(&Default::default());
     let problem = case.into_problem();
 
-    let (lhs, lhs_data) = TestInput::new(
+    let (lhs, lhs_data) = TestInput::random(
         client.clone(),
-        problem.lhs_shape.to_vec(),
+        problem.lhs_shape.clone(),
         problem.global_dtypes.lhs,
+        1234,
+        Distribution::Uniform(-1., 1.),
         layout_to_stride_spec(problem.lhs_layout),
-        DataKind::Random {
-            seed: 1234,
-            distribution: Distribution::Uniform(-1., 1.),
-        },
     )
     .generate_with_f32_host_data();
 
-    let (rhs, rhs_data) = TestInput::new(
+    let (rhs, rhs_data) = TestInput::random(
         client.clone(),
-        problem.rhs_shape.to_vec(),
+        problem.rhs_shape.clone(),
         problem.global_dtypes.rhs,
+        5678,
+        Distribution::Uniform(-1., 1.),
         layout_to_stride_spec(problem.rhs_layout),
-        DataKind::Random {
-            seed: 5678,
-            distribution: Distribution::Uniform(-1., 1.),
-        },
     )
     .generate_with_f32_host_data();
 
-    let out = TestInput::new(
+    let out = TestInput::zeros(
         client.clone(),
-        problem.out_shape.to_vec(),
+        problem.out_shape.clone(),
         problem.global_dtypes.out,
         layout_to_stride_spec(MatrixLayout::RowMajor),
-        DataKind::Zeros,
     )
     .generate_without_host_data();
 

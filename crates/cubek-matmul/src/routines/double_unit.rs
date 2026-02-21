@@ -1,29 +1,20 @@
 use std::fmt::Display;
 
-use cubecl::{Runtime, client::ComputeClient, std::CubeOption};
+use cubecl::{Runtime, client::ComputeClient};
 
 use crate::{
     components::{
         batch::{BatchMatmulFamily, PartitionedBatchMatmulFamily, RowMajorGlobalPartitionMatmul},
         global::{
-            UnitWriterFamily,
-            multi_stage::double_buffering::DoubleBufferingMatmulFamily,
-            read::{
-                sync_full_cyclic::SyncFullCyclicLoading,
-                sync_partial_cyclic::SyncPartialCyclicLoading,
-            },
+            UnitWriterFamily, multi_stage::double_buffering::DoubleBufferingMatmulFamily,
+            read::sync_partial_cyclic::SyncPartialCyclicLoading,
         },
-        stage::{RowMajorTilingOrder, StridedStageFamily, UnitMatmulFamily},
-        tile::{
-            TileMatmulFamily,
-            io::{Filled, Strided},
-            register::RegisterMatmul,
-        },
+        stage::{FilledStageFamily, RowMajorTilingOrder, StridedStageFamily, UnitMatmulFamily},
+        tile::{TileMatmulFamily, io::Filled, register::RegisterMatmul},
     },
     definition::{MatmulElems, MatmulLineSizes, MatmulProblem, MatmulSetupError, TilingBlueprint},
-    launch::RuntimeConfig,
     routines::{
-        BlueprintStrategy, DeviceSettings, ExpandInfo, LaunchInfo, Routine,
+        BlueprintStrategy, DeviceSettings, LaunchInfo, Routine,
         selector::{TileSizeSelection, UnitTilingBlueprintOptions, infer_blueprint_unit},
     },
 };
@@ -42,32 +33,25 @@ impl Display for DoubleUnitSelectionArgs {
     }
 }
 
-impl<RC: RuntimeConfig> Routine<RC> for DoubleUnitAlgorithm {
+impl Routine for DoubleUnitAlgorithm {
     type Strategy = DoubleUnitSelectionArgs;
     type BatchMatmul = PartitionedBatchMatmulFamily<
-        RC,
         DoubleBufferingMatmulFamily<
-            UnitMatmulFamily<
-                RegisterMatmul<CubeOption<Strided>>,
-                StridedStageFamily,
-                Option<StridedStageFamily>,
-            >,
-            RC,
+            UnitMatmulFamily<RegisterMatmul<Filled>, StridedStageFamily, FilledStageFamily>,
             SyncPartialCyclicLoading<RowMajorTilingOrder>,
             SyncPartialCyclicLoading<RowMajorTilingOrder>,
-            SyncFullCyclicLoading<RowMajorTilingOrder>,
             UnitWriterFamily,
         >,
         RowMajorGlobalPartitionMatmul,
     >;
     type Blueprint = TilingBlueprint;
-    type Config = <Self::BatchMatmul as BatchMatmulFamily<RC>>::Config;
+    type Config = <Self::BatchMatmul as BatchMatmulFamily>::Config;
 
-    fn expand_blueprint<R: Runtime>(
+    fn prepare<R: Runtime>(
         problem: &MatmulProblem,
         device_settings: &DeviceSettings<R>,
-        strategy: &BlueprintStrategy<RC, Self>,
-    ) -> Result<ExpandInfo<Self::Blueprint>, MatmulSetupError> {
+        strategy: &BlueprintStrategy<Self>,
+    ) -> Result<LaunchInfo<TilingBlueprint>, MatmulSetupError> {
         let mut dtypes = MatmulElems::from_globals(&problem.global_dtypes);
 
         if RegisterMatmul::<Filled>::can_cast_stage_element() {
@@ -89,17 +73,8 @@ impl<RC: RuntimeConfig> Routine<RC> for DoubleUnitAlgorithm {
                 &problem.global_dtypes,
             ),
         };
-        Ok(ExpandInfo { blueprint, dtypes })
-    }
 
-    fn prepare<R: Runtime>(
-        problem: &MatmulProblem,
-        device_settings: &DeviceSettings<R>,
-        expand_info: ExpandInfo<Self::Blueprint>,
-    ) -> Result<LaunchInfo<TilingBlueprint>, MatmulSetupError> {
-        let ExpandInfo { blueprint, dtypes } = expand_info;
-
-        <Self as Routine<RC>>::validate_blueprint(
+        Self::validate_blueprint(
             &device_settings.client,
             &blueprint,
             problem,

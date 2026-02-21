@@ -19,12 +19,11 @@ use cubek_matmul::launch::TensorMapInputs;
 use cubek_matmul::launch::TensorOutput;
 use cubek_matmul::routines::BlueprintStrategy;
 use cubek_matmul::routines::Routine;
-use cubek_test_utils::DataKind;
 use cubek_test_utils::ExecutionOutcome;
 use cubek_test_utils::HostData;
 use cubek_test_utils::TestOutcome;
 use cubek_test_utils::current_test_mode;
-use cubek_test_utils::{BaseInputSpec, Distribution, RandomInputSpec, TestInput};
+use cubek_test_utils::{Distribution, RandomInputSpec, SimpleInputSpec, TestInput};
 
 use crate::suite::assert_result;
 use crate::suite::layout_to_stride_spec;
@@ -37,47 +36,42 @@ pub enum InputRepresentation {
 #[allow(unused)]
 /// Test the correctness of the specified Matmul on the given device,
 /// against a naive CPU implementation over the given problem
-pub fn test_matmul_algorithm<A: Routine<(), Blueprint = TilingBlueprint>>(
+pub fn test_matmul_algorithm<A: Routine<Blueprint = TilingBlueprint>>(
     client: ComputeClient<TestRuntime>,
     mut problem: MatmulProblem,
     blueprint: A::Blueprint,
     input_representation: InputRepresentation,
 ) {
-    let (lhs, lhs_data) = TestInput::new(
+    let (lhs, lhs_data) = TestInput::random(
         client.clone(),
-        problem.lhs_shape.to_vec(),
+        problem.lhs_shape.clone(),
         problem.global_dtypes.lhs,
+        1234,
+        Distribution::Uniform(-1., 1.),
         layout_to_stride_spec(problem.lhs_layout),
-        DataKind::Random {
-            seed: 1234,
-            distribution: Distribution::Uniform(-1., 1.),
-        },
     )
     .generate_with_f32_host_data();
 
-    let (rhs, rhs_data) = TestInput::new(
+    let (rhs, rhs_data) = TestInput::random(
         client.clone(),
-        problem.rhs_shape.to_vec(),
+        problem.rhs_shape.clone(),
         problem.global_dtypes.rhs,
+        5678,
+        Distribution::Uniform(-1., 1.),
         layout_to_stride_spec(problem.rhs_layout),
-        DataKind::Random {
-            seed: 1234,
-            distribution: Distribution::Uniform(-1., 1.),
-        },
     )
     .generate_with_f32_host_data();
 
-    let out = TestInput::new(
+    let out = TestInput::zeros(
         client.clone(),
-        problem.out_shape.to_vec(),
+        problem.out_shape.clone(),
         problem.global_dtypes.out,
         layout_to_stride_spec(MatrixLayout::RowMajor),
-        DataKind::Zeros,
     )
     .generate_without_host_data();
 
-    problem.lhs_strides = lhs.strides().clone();
-    problem.rhs_strides = rhs.strides().clone();
+    problem.lhs_strides = lhs.strides.clone();
+    problem.rhs_strides = rhs.strides.clone();
 
     let lhs_handle = MatmulInputHandleRef::Normal(lhs.as_ref(), problem.global_dtypes.lhs);
     let rhs_handle = MatmulInputHandleRef::Normal(rhs.as_ref(), problem.global_dtypes.rhs);
@@ -106,7 +100,7 @@ pub fn test_matmul_algorithm<A: Routine<(), Blueprint = TilingBlueprint>>(
 
 /// Returns whether execution succeeded
 #[allow(clippy::too_many_arguments)]
-pub fn launch_matmul_algorithm<A: Routine<(), Blueprint = TilingBlueprint>>(
+pub fn launch_matmul_algorithm<A: Routine<Blueprint = TilingBlueprint>>(
     client: &ComputeClient<TestRuntime>,
     problem: &MatmulProblem,
     blueprint: A::Blueprint,
@@ -136,23 +130,10 @@ pub fn launch_matmul_algorithm<A: Routine<(), Blueprint = TilingBlueprint>>(
             .unwrap(),
     };
 
-    let device_settings = A::device_settings(client, line_sizes);
-
-    let expand_info = match A::expand_blueprint(
-        problem,
-        &device_settings,
-        &BlueprintStrategy::Forced(blueprint),
-    ) {
-        Ok(launch_info) => launch_info,
-        Err(err) => {
-            return ExecutionOutcome::CompileError(format!("Can't launch the test: {err}"));
-        }
-    };
-
     let launch_info = match A::prepare(
         problem,
         &A::device_settings(client, line_sizes),
-        expand_info,
+        &BlueprintStrategy::Forced(blueprint),
     ) {
         Ok(launch_info) => launch_info,
         Err(err) => {
@@ -164,6 +145,17 @@ pub fn launch_matmul_algorithm<A: Routine<(), Blueprint = TilingBlueprint>>(
     let cube_count_plan = launch_info.cube_count_plan;
     let blueprint = launch_info.blueprint;
     let dtypes = &launch_info.dtypes;
+
+    let props = &client.properties().hardware;
+    if props.max_cube_dim.0 < cube_dim.x
+        || props.max_cube_dim.1 < cube_dim.y
+        || props.max_cube_dim.2 < cube_dim.z
+        || cube_dim.num_elems() > props.max_units_per_cube
+    {
+        return ExecutionOutcome::CompileError(
+            "Skipping test, too many resources requested".to_string(),
+        );
+    }
 
     let output = <TensorOutput<_> as ConcreteOutputFactory<A>>::create(
         client,
@@ -191,10 +183,8 @@ pub fn launch_matmul_algorithm<A: Routine<(), Blueprint = TilingBlueprint>>(
                     client,
                     cube_dim,
                     cube_count_plan.resolve(),
-                    AddressType::U32,
                     inputs,
                     output,
-                    (),
                     cube_count_plan.as_args(),
                     blueprint,
                     dtypes,
@@ -217,10 +207,8 @@ pub fn launch_matmul_algorithm<A: Routine<(), Blueprint = TilingBlueprint>>(
                     client,
                     cube_dim,
                     cube_count_plan.resolve(),
-                    AddressType::U32,
                     inputs,
                     output,
-                    (),
                     cube_count_plan.as_args(),
                     blueprint,
                     dtypes,

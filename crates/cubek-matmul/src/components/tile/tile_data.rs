@@ -144,7 +144,7 @@ impl<ES: Numeric> StridedTile<ES, ReadOnly> {
         (
             self.stage
                 .slice(self.start as usize, self.end as usize)
-                .downcast(),
+                .try_cast_unchecked(),
             self.stride * stage_line_size as u32,
         )
     }
@@ -163,7 +163,7 @@ impl<ES: Numeric> StridedTile<ES, ReadWrite> {
             self.stage
                 .slice(self.start as usize, self.end as usize)
                 .as_mut_unchecked()
-                .downcast(),
+                .try_cast_unchecked(),
             self.stride * stage_line_size as u32,
         )
     }

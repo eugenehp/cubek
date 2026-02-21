@@ -253,7 +253,7 @@ fn matvec_unit_selector(
         PartitionBuffering::Single,
         plane_dim,
         StageSelection::Fixed {
-            m: (plane_dim / 2).max(1),
+            m: plane_dim / 2,
             n: 2,
         },
         num_sms,
@@ -287,7 +287,7 @@ fn vecmat_unit_selector(
         plane_dim,
         StageSelection::Fixed {
             m: 2,
-            n: (plane_dim / 2).max(1),
+            n: plane_dim / 2,
         },
         num_sms,
         GlobalOrderStrategy::Default,
@@ -326,7 +326,7 @@ fn scalarvec_unit_selector(
         plane_dim,
         StageSelection::Fixed {
             m: 2,
-            n: (plane_dim / 2).max(1),
+            n: plane_dim / 2,
         },
         num_sms,
         GlobalOrderStrategy::Default,
@@ -358,7 +358,7 @@ fn vecscalar_unit_selector(
         PartitionBuffering::Single,
         plane_dim,
         StageSelection::Fixed {
-            m: (plane_dim / 2).max(1),
+            m: plane_dim / 2,
             n: 2,
         },
         num_sms,
@@ -485,7 +485,7 @@ impl StageSelection {
                 let num_units = num_planes * plane_size;
                 closest_factor_pair(num_units)
             }
-            StageSelection::Fixed { m, n } => (m.max(1), n.max(1)), // non-zero
+            StageSelection::Fixed { m, n } => (m, n),
         }
     }
 }
@@ -506,11 +506,6 @@ fn selection(
     line_sizes: &MatmulLineSizes,
 ) -> TilingBlueprint {
     let (stage_size_m, stage_size_n) = stage.into_stages();
-
-    debug_assert!(
-        stage_size_m > 0 && stage_size_n > 0,
-        "Invalid stage size after normalization: m={stage_size_m}, n={stage_size_n}"
-    );
 
     let (stage_size_m, stage_size_n) = match stage_scaling {
         StageScaling::Enabled(f) => (stage_size_m / f as u32, stage_size_n / f as u32),

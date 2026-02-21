@@ -83,13 +83,13 @@ pub fn launch_ref<R: Runtime>(
     let out_shape = out.shape;
 
     let lhs_line_size = tensor_line_size_parallel(
-        client.io_optimized_line_sizes(dtypes.lhs_global.size()),
+        client.io_optimized_line_sizes(&dtypes.lhs_global),
         lhs.data().shape,
         lhs.data().strides,
         rank - 1,
     );
     let rhs_line_size = tensor_line_size_parallel(
-        client.io_optimized_line_sizes(dtypes.rhs_global.size()),
+        client.io_optimized_line_sizes(&dtypes.rhs_global),
         rhs.data().shape,
         rhs.data().strides,
         rank - 2,
@@ -100,31 +100,24 @@ pub fn launch_ref<R: Runtime>(
         out: 1,
     };
 
-    let address_type = lhs
-        .required_address_type()
-        .max(rhs.required_address_type())
-        .max(out.required_address_type());
-
     let problem = MatmulProblem::from_shapes_and_strides(
-        lhs_shape.into(),
-        rhs_shape.into(),
-        out_shape.into(),
-        lhs.data().strides.into(),
-        rhs.data().strides.into(),
-        out.strides.into(),
+        lhs_shape.to_vec(),
+        rhs_shape.to_vec(),
+        out_shape.to_vec(),
+        lhs.data().strides.to_vec(),
+        rhs.data().strides.to_vec(),
+        out.strides.to_vec(),
         dtypes.as_global_elems(),
-        address_type,
         lhs.scheme(),
         rhs.scheme(),
     );
 
     let device_settings = NaiveRoutine::device_settings(client, line_sizes);
-    let expand_info = NaiveRoutine::expand_blueprint(
+    let launch_info = NaiveRoutine::prepare(
         &problem,
         &device_settings,
         &BlueprintStrategy::Inferred(().into()),
     )?;
-    let launch_info = NaiveRoutine::prepare(&problem, &device_settings, expand_info)?;
 
     let input = <InputArg<TensorArgs> as ConcreteInputsFactory<NaiveRoutine>>::create(
         client,
@@ -148,10 +141,8 @@ pub fn launch_ref<R: Runtime>(
         client,
         launch_info.cube_dim,
         launch_info.cube_count_plan.resolve(),
-        launch_info.address_type,
         input,
         output,
-        (),
         launch_info.cube_count_plan.as_args(),
         launch_info.blueprint,
         dtypes,

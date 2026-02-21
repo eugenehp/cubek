@@ -1,22 +1,21 @@
-use std::marker::PhantomData;
-
 use super::StageBuffer;
 use super::TaskCounter;
+use crate::components::global::GlobalReaderConfig;
+use crate::components::global::memory::GlobalIterator;
+use crate::components::global::multi_stage::JobIterator;
 use crate::components::global::multi_stage::LoadMaxRoundPlaneCount;
 use crate::components::global::read::LoadingJob;
 use crate::components::global::read::LoadingValidation;
 use crate::components::global::read::SyncBarrier;
 use crate::components::global::read::SyncStrategy;
-use crate::components::global::{memory::GlobalIterator, read::PartialLoaderStage};
 use crate::components::stage::LoadStageFamily;
+use crate::components::stage::StageFamily;
 use crate::components::stage::TilingLayout;
-use crate::components::{global::multi_stage::JobIterator, tile::io::TileKind};
 use crate::components::{
     global::{SharedGlobalMatmulConfig, multi_stage::JobExecutor},
     stage::StageConfig,
 };
 use crate::definition::MatmulPrecision;
-use crate::{components::global::GlobalReaderConfig, launch::RuntimeConfig};
 use cubecl::prelude::barrier::Barrier;
 use cubecl::prelude::*;
 use cubecl::std::{
@@ -24,23 +23,26 @@ use cubecl::std::{
     tensor::{View, layout::Coords2d},
 };
 
+pub type LoaderStage<L, IP> = <<L as PartialLoadingStrategy>::Stage as StageFamily>::Stage<
+    IP,
+    <L as PartialLoadingStrategy>::TilingLayout,
+>;
+
 #[cube]
 /// A strategy for loading partial stage memory
-pub trait PartialLoadingStrategy<RC: RuntimeConfig>:
+pub trait PartialLoadingStrategy:
     'static + Send + Sync + Clone + LoadingValidation + LoadMaxRoundPlaneCount
 {
     /// The layout describing how data is tiled across the stage.
     type TilingLayout: TilingLayout;
     type SyncStrategy: SyncStrategy;
-    type Stage: LoadStageFamily<ReadOnly, TileKind = Self::TileKind>;
-    type TileKind: TileKind;
+    type Stage: LoadStageFamily<ReadOnly>;
 
     /// The [LoadingJob] for this strategy.
     type Job<EG: Numeric, ES: Numeric>: LoadingJob<EG, ES, Self::TilingLayout, Self::SyncStrategy, Stage = Self::Stage>;
 
     /// Returns the job with preliminary calculations done.
     fn new_job<EG: Numeric, ES: Numeric>(
-        runtime_config: RC,
         #[comptime] stage_index: u32,
         #[comptime] line_size: LineSize,
         #[comptime] config: GlobalReaderConfig,
@@ -49,8 +51,8 @@ pub trait PartialLoadingStrategy<RC: RuntimeConfig>:
 
 #[cube]
 /// A strategy for loading partial stage memory with async barriers. Used for specialized.
-pub trait AsyncPartialLoadingStrategy<RC: RuntimeConfig>:
-    PartialLoadingStrategy<RC, SyncStrategy: SyncStrategy<Barrier = Shared<Barrier>>>
+pub trait AsyncPartialLoadingStrategy:
+    PartialLoadingStrategy<SyncStrategy: SyncStrategy<Barrier = Shared<Barrier>>>
 {
     /// Arrival count for initializing the barrier
     fn arrival_count<S: StageConfig>(#[comptime] config: SharedGlobalMatmulConfig<S>) -> u32;
@@ -71,26 +73,17 @@ pub trait AsyncPartialLoadingStrategy<RC: RuntimeConfig>:
 ///
 /// A complete load is referred to as a `Job`, which is divided into `Tasks`—
 /// each Task represents a single data transfer for a specific unit
-pub struct PartialStageGlobalReader<
-    EG: Numeric,
-    ES: Numeric,
-    RC: RuntimeConfig,
-    L: PartialLoadingStrategy<RC>,
-> {
+pub struct PartialStageGlobalReader<EG: Numeric, ES: Numeric, L: PartialLoadingStrategy> {
     global_iter: GlobalIterator<Line<EG>>,
-    runtime_config: RC,
-    stage_memory: PartialLoaderStage<RC, L, ES>,
+    stage_memory: LoaderStage<L, ES>,
     loading_job: CubeOption<(L::Job<EG, ES>, L::Job<EG, ES>)>,
 }
 
 #[cube]
-impl<EG: Numeric, ES: Numeric, RC: RuntimeConfig, L: PartialLoadingStrategy<RC>>
-    PartialStageGlobalReader<EG, ES, RC, L>
-{
+impl<EG: Numeric, ES: Numeric, L: PartialLoadingStrategy> PartialStageGlobalReader<EG, ES, L> {
     /// Create a new SyncPartialStageGlobalReader
     pub fn new(
         tensor: View<Line<EG>, Coords2d>,
-        runtime_config: RC,
         k_step: u32,
         #[comptime] config: GlobalReaderConfig,
     ) -> Self {
@@ -100,22 +93,21 @@ impl<EG: Numeric, ES: Numeric, RC: RuntimeConfig, L: PartialLoadingStrategy<RC>>
 
         let loading_job = match config.precompute_job {
             true => CubeOption::new_Some((
-                L::new_job::<EG, ES>(runtime_config.clone(), 0u32, tensor.line_size(), config),
-                L::new_job::<EG, ES>(runtime_config.clone(), 1u32, tensor.line_size(), config),
+                L::new_job::<EG, ES>(0u32, tensor.line_size(), config),
+                L::new_job::<EG, ES>(1u32, tensor.line_size(), config),
             )),
             false => CubeOption::new_None(),
         };
 
-        PartialStageGlobalReader::<EG, ES, RC, L> {
+        PartialStageGlobalReader::<EG, ES, L> {
             global_iter,
-            runtime_config,
             stage_memory,
             loading_job,
         }
     }
 
     /// Give a reader to the loaded stage memory.
-    pub fn stage(&self, #[comptime] stage_buffer: StageBuffer) -> PartialLoaderStage<RC, L, ES> {
+    pub fn stage(&self, #[comptime] stage_buffer: StageBuffer) -> LoaderStage<L, ES> {
         L::Stage::with_buffer_index(&self.stage_memory, stage_buffer.to_index())
     }
 
@@ -142,18 +134,8 @@ impl<EG: Numeric, ES: Numeric, RC: RuntimeConfig, L: PartialLoadingStrategy<RC>>
                 StageBuffer::B => job.1,
             },
             CubeOption::None => match stage_buffer {
-                StageBuffer::A => L::new_job::<EG, ES>(
-                    self.runtime_config.clone(),
-                    0u32,
-                    self.global_iter.line_size(),
-                    config,
-                ),
-                StageBuffer::B => L::new_job::<EG, ES>(
-                    self.runtime_config.clone(),
-                    1u32,
-                    self.global_iter.line_size(),
-                    config,
-                ),
+                StageBuffer::A => L::new_job::<EG, ES>(0u32, self.global_iter.line_size(), config),
+                StageBuffer::B => L::new_job::<EG, ES>(1u32, self.global_iter.line_size(), config),
             },
         };
 
@@ -174,10 +156,10 @@ impl<EG: Numeric, ES: Numeric, RC: RuntimeConfig, L: PartialLoadingStrategy<RC>>
 }
 
 #[cube]
-impl<EG: Numeric, ES: Numeric, RC: RuntimeConfig, L: PartialLoadingStrategy<RC>>
-    JobExecutor<L::SyncStrategy> for PartialStageGlobalReader<EG, ES, RC, L>
+impl<EG: Numeric, ES: Numeric, L: PartialLoadingStrategy> JobExecutor<L::SyncStrategy>
+    for PartialStageGlobalReader<EG, ES, L>
 {
-    type JobIterator = PartialJobIterator<EG, ES, RC, L>;
+    type JobIterator = PartialJobIterator<EG, ES, L>;
 
     fn create_job_iterator(
         this: &Self,
@@ -191,34 +173,23 @@ impl<EG: Numeric, ES: Numeric, RC: RuntimeConfig, L: PartialLoadingStrategy<RC>>
                 StageBuffer::B => job.1,
             },
             CubeOption::None => match stage_buffer {
-                StageBuffer::A => L::new_job::<EG, ES>(
-                    this.runtime_config.clone(),
-                    0u32,
-                    view.line_size(),
-                    config,
-                ),
-                StageBuffer::B => L::new_job::<EG, ES>(
-                    this.runtime_config.clone(),
-                    1u32,
-                    view.line_size(),
-                    config,
-                ),
+                StageBuffer::A => L::new_job::<EG, ES>(0u32, view.line_size(), config),
+                StageBuffer::B => L::new_job::<EG, ES>(1u32, view.line_size(), config),
             },
         };
 
         let num_tasks = L::Job::task_count(&job);
 
-        PartialJobIterator::<EG, ES, RC, L> {
+        PartialJobIterator::<EG, ES, L> {
             job,
             num_tasks,
             current: ComptimeCell::new(TaskCounter { counter: 0u32 }),
-            _rc: PhantomData,
         }
     }
 
     fn execute_task(
         this: &mut Self,
-        job_iterator: &mut PartialJobIterator<EG, ES, RC, L>,
+        job_iterator: &mut PartialJobIterator<EG, ES, L>,
         barrier: &mut SyncBarrier<L::SyncStrategy>,
         #[comptime] config: GlobalReaderConfig,
     ) {
@@ -280,23 +251,16 @@ impl<EG: Numeric, ES: Numeric, RC: RuntimeConfig, L: PartialLoadingStrategy<RC>>
 
 #[derive(CubeType)]
 /// Accomplish the entire job of filling the stage
-pub struct PartialJobIterator<
-    EG: Numeric,
-    ES: Numeric,
-    RC: RuntimeConfig,
-    L: PartialLoadingStrategy<RC>,
-> {
+pub struct PartialJobIterator<EG: Numeric, ES: Numeric, L: PartialLoadingStrategy> {
     job: L::Job<EG, ES>,
     #[cube(comptime)]
     pub num_tasks: u32,
     pub current: ComptimeCell<TaskCounter>,
-    #[cube(comptime)]
-    _rc: PhantomData<RC>,
 }
 
 #[cube]
-impl<EG: Numeric, ES: Numeric, RC: RuntimeConfig, L: PartialLoadingStrategy<RC>> JobIterator
-    for PartialJobIterator<EG, ES, RC, L>
+impl<EG: Numeric, ES: Numeric, L: PartialLoadingStrategy> JobIterator
+    for PartialJobIterator<EG, ES, L>
 {
     fn current(this: &Self) -> comptime_type!(u32) {
         this.current.read().counter

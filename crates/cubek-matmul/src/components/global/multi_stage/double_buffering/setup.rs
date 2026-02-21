@@ -1,4 +1,6 @@
+use crate::components::CubeDimResource;
 use crate::components::global::memory::{GlobalMemoryConfig, ViewDirection};
+use crate::components::global::multi_stage::EventLoadingMode;
 use crate::components::global::{
     GlobalReaderConfig, GlobalWriterConfig, PlaneFlowConfig, SharedGlobalMatmulConfig,
 };
@@ -7,57 +9,47 @@ use crate::components::global::{
 };
 use crate::components::global::{WriteTiling, read::PartialLoadingStrategy};
 use crate::components::stage::StageConfig;
-use crate::components::{CubeDimResource, global::read::FullLoadingStrategy};
-use crate::components::{global::GlobalMatmulFamily, stage};
-use crate::components::{global::MaxGlobalReaderPlanes, stage::NumStages};
-use crate::components::{global::multi_stage::EventLoadingMode, tile::io::Strided};
+use crate::components::stage::StridedStageFamily;
+use crate::components::{global::GlobalMatmulFamily, stage, stage::FilledStageFamily};
+use crate::components::{global::MaxGlobalReaderPlanes, stage::NoTilingLayout};
 use crate::definition::TilingBlueprint;
 use crate::definition::{
     MatmulElems, MatmulLineSizes, MatmulPrecision, MatmulProblem, MatmulSetupError, MatrixLayout,
     StageIdent,
 };
-use crate::launch::RuntimeConfig;
 use cubecl::{ir::DeviceProperties, prelude::*};
 use std::marker::PhantomData;
 
 /// Double buffering matmul family for any precision
 pub struct DoubleBufferingMatmulFamily<
     SMM: stage::StageMatmulFamily,
-    RC: RuntimeConfig,
-    LL: PartialLoadingStrategy<RC>,
-    RL: PartialLoadingStrategy<RC>,
-    AL: FullLoadingStrategy<RC>,
+    LL: PartialLoadingStrategy,
+    RL: PartialLoadingStrategy,
     GW: GlobalWriterFamily,
 > {
     _stage_matmul: PhantomData<SMM>,
-    _rc: PhantomData<RC>,
     _lhs_loading: PhantomData<LL>,
     _rhs_loading: PhantomData<RL>,
-    _acc_loading: PhantomData<AL>,
     _writer: PhantomData<GW>,
 }
 
-impl<SMM, RC: RuntimeConfig, LL, RL, AL, GW> GlobalMatmulFamily<RC>
-    for DoubleBufferingMatmulFamily<SMM, RC, LL, RL, AL, GW>
+impl<SMM, LL, RL, GW> GlobalMatmulFamily for DoubleBufferingMatmulFamily<SMM, LL, RL, GW>
 where
     SMM: stage::StageMatmulFamily<
-            LhsStage = LL::Stage,
-            RhsStage = RL::Stage,
-            AccStage = Option<AL::Stage>,
+            LhsStage = StridedStageFamily,
+            RhsStage = StridedStageFamily,
+            AccStage = FilledStageFamily,
             OutStage = GW::Stage,
         >,
-    LL: PartialLoadingStrategy<RC, TileKind = Strided>,
-    RL: PartialLoadingStrategy<RC, TileKind = Strided, SyncStrategy = LL::SyncStrategy>,
-    AL: FullLoadingStrategy<RC, TileKind = Strided, SyncStrategy = LL::SyncStrategy>,
+    LL: PartialLoadingStrategy<Stage = StridedStageFamily>,
+    RL: PartialLoadingStrategy<Stage = StridedStageFamily, SyncStrategy = LL::SyncStrategy>,
     GW: GlobalWriterFamily,
 {
     type Matmul<MP: MatmulPrecision> = DoubleBufferingMatmul<
         MP,
-        SMM::Matmul<MP, LL::TilingLayout, RL::TilingLayout, AL::TilingLayout, WriteTiling>,
-        RC,
+        SMM::Matmul<MP, LL::TilingLayout, RL::TilingLayout, NoTilingLayout, WriteTiling>,
         LL,
         RL,
-        AL,
         GW::Writer<MP::Acc>,
     >;
     type Config = SharedGlobalMatmulConfig<SMM::Config>;
@@ -76,7 +68,7 @@ where
             device_props,
             blueprint,
             plane_flow_config,
-            Self::num_stages(),
+            (2, 2).into(),
             dtypes,
             line_sizes,
         )?;
@@ -137,18 +129,6 @@ where
             input_load_flow: blueprint.load_flows.rhs,
         };
 
-        let acc_reader_config = GlobalReaderConfig {
-            gmem_config: out_gmem_config,
-            smem_config: stage_config.acc_smem_config(),
-            precompute_job,
-            plane_dim,
-            plane_flow_config,
-            reader_mode,
-            stage_ident: StageIdent::Acc,
-            event_loading_mode,
-            input_load_flow: blueprint.load_flows.rhs,
-        };
-
         let writer_config = GlobalWriterConfig {
             gmem_config: out_gmem_config,
             smem_config: stage_config.out_smem_config(),
@@ -161,14 +141,9 @@ where
             num_planes: plane_flow_config.counts.total_count(),
             lhs_reader_config,
             rhs_reader_config,
-            acc_reader_config,
             writer_config,
             must_sync_plane_after_execution: false,
         })
-    }
-
-    fn num_stages() -> NumStages {
-        (2, 2).into()
     }
 
     fn cubedim_resource(
@@ -204,6 +179,6 @@ where
         LL::validate_with_problem(problem, dtypes, StageIdent::Lhs)?;
         RL::validate_with_problem(problem, dtypes, StageIdent::Rhs)?;
 
-        SMM::validate_blueprint(client, blueprint, dtypes, line_sizes)
+        SMM::validate_blueprint(client, blueprint, (2, 2).into(), dtypes, line_sizes)
     }
 }

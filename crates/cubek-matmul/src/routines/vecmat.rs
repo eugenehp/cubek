@@ -1,6 +1,6 @@
 use std::fmt::Display;
 
-use cubecl::{Runtime, client::ComputeClient, std::CubeOption};
+use cubecl::{Runtime, client::ComputeClient};
 
 use crate::{
     components::{
@@ -15,21 +15,18 @@ use crate::{
             single_stage::simple::SimpleMatmulFamily,
         },
         stage::{
-            ColMajorTilingOrder, PartitionBuffering, PlaneMatmulFamily, RowMajorTilingOrder,
-            StridedStageFamily,
+            ColMajorTilingOrder, FilledStageFamily, PartitionBuffering, PlaneMatmulFamily,
+            RowMajorTilingOrder, StridedStageFamily,
         },
         tile::{
-            TileMatmulFamily,
-            io::{Filled, Strided},
-            plane_vec_mat_inner_product::PlaneVecMatInnerProduct,
+            TileMatmulFamily, io::Filled, plane_vec_mat_inner_product::PlaneVecMatInnerProduct,
         },
     },
     definition::{
         CubeCountStrategy, GlobalOrderStrategy, HypercubeBlueprint, MatmulElems, MatmulProblem,
         MatmulSetupError, PartitionSize, SmAllocation, TileSize, TilingBlueprint, TilingScheme,
     },
-    launch::RuntimeConfig,
-    routines::{BlueprintStrategy, DeviceSettings, ExpandInfo, LaunchInfo, Routine},
+    routines::{BlueprintStrategy, DeviceSettings, LaunchInfo, Routine},
 };
 
 pub struct SimpleVecMatAlgorithm {}
@@ -49,33 +46,30 @@ impl From<()> for VecMatStrategy {
     }
 }
 
-impl<RC: RuntimeConfig> Routine<RC> for SimpleVecMatAlgorithm {
+impl Routine for SimpleVecMatAlgorithm {
     type Strategy = VecMatStrategy;
     type BatchMatmul = PartitionedBatchMatmulFamily<
-        RC,
         SimpleMatmulFamily<
             PlaneMatmulFamily<
-                PlaneVecMatInnerProduct<CubeOption<Strided>>,
+                PlaneVecMatInnerProduct<Filled>,
                 StridedStageFamily,
                 StridedStageFamily,
-                Option<StridedStageFamily>,
+                FilledStageFamily,
             >,
-            RC,
             SyncFullCyclicLoading<RowMajorTilingOrder>,
-            SyncFullCyclicLoading<ColMajorTilingOrder>,
             SyncFullCyclicLoading<ColMajorTilingOrder>,
             PlaneWriterFamily,
         >,
         RowMajorGlobalPartitionMatmul,
     >;
     type Blueprint = TilingBlueprint;
-    type Config = <Self::BatchMatmul as BatchMatmulFamily<RC>>::Config;
+    type Config = <Self::BatchMatmul as BatchMatmulFamily>::Config;
 
-    fn expand_blueprint<R: Runtime>(
+    fn prepare<R: Runtime>(
         problem: &MatmulProblem,
         device_settings: &DeviceSettings<R>,
-        strategy: &BlueprintStrategy<RC, Self>,
-    ) -> Result<ExpandInfo<Self::Blueprint>, MatmulSetupError> {
+        strategy: &BlueprintStrategy<Self>,
+    ) -> Result<LaunchInfo<TilingBlueprint>, MatmulSetupError> {
         let mut dtypes = MatmulElems::from_globals(&problem.global_dtypes);
 
         if PlaneVecMatInnerProduct::<Filled>::can_cast_stage_element() {
@@ -96,17 +90,8 @@ impl<RC: RuntimeConfig> Routine<RC> for SimpleVecMatAlgorithm {
                 )
             }
         };
-        Ok(ExpandInfo { blueprint, dtypes })
-    }
 
-    fn prepare<R: Runtime>(
-        problem: &MatmulProblem,
-        device_settings: &DeviceSettings<R>,
-        expand_info: ExpandInfo<Self::Blueprint>,
-    ) -> Result<LaunchInfo<Self::Blueprint>, MatmulSetupError> {
-        let ExpandInfo { blueprint, dtypes } = expand_info;
-
-        <Self as Routine<RC>>::validate_blueprint(
+        Self::validate_blueprint(
             &device_settings.client,
             &blueprint,
             problem,
@@ -129,34 +114,31 @@ impl<RC: RuntimeConfig> Routine<RC> for SimpleVecMatAlgorithm {
 
 pub struct DoubleVecMatAlgorithm {}
 
-impl<RC: RuntimeConfig> Routine<RC> for DoubleVecMatAlgorithm {
+impl Routine for DoubleVecMatAlgorithm {
     type Strategy = VecMatStrategy;
 
     type BatchMatmul = PartitionedBatchMatmulFamily<
-        RC,
         DoubleBufferingMatmulFamily<
             PlaneMatmulFamily<
-                PlaneVecMatInnerProduct<CubeOption<Strided>>,
+                PlaneVecMatInnerProduct<Filled>,
                 StridedStageFamily,
                 StridedStageFamily,
-                Option<StridedStageFamily>,
+                FilledStageFamily,
             >,
-            RC,
             SyncPartialCyclicLoading<RowMajorTilingOrder>,
             SyncPartialCyclicLoading<ColMajorTilingOrder>,
-            SyncFullCyclicLoading<ColMajorTilingOrder>,
             PlaneWriterFamily,
         >,
         RowMajorGlobalPartitionMatmul,
     >;
     type Blueprint = TilingBlueprint;
-    type Config = <Self::BatchMatmul as BatchMatmulFamily<RC>>::Config;
+    type Config = <Self::BatchMatmul as BatchMatmulFamily>::Config;
 
-    fn expand_blueprint<R: Runtime>(
+    fn prepare<R: Runtime>(
         problem: &MatmulProblem,
         device_settings: &DeviceSettings<R>,
-        strategy: &BlueprintStrategy<RC, Self>,
-    ) -> Result<ExpandInfo<Self::Blueprint>, MatmulSetupError> {
+        strategy: &BlueprintStrategy<Self>,
+    ) -> Result<LaunchInfo<TilingBlueprint>, MatmulSetupError> {
         let mut dtypes = MatmulElems::from_globals(&problem.global_dtypes);
 
         if PlaneVecMatInnerProduct::<Filled>::can_cast_stage_element() {
@@ -177,17 +159,8 @@ impl<RC: RuntimeConfig> Routine<RC> for DoubleVecMatAlgorithm {
                 )
             }
         };
-        Ok(ExpandInfo { blueprint, dtypes })
-    }
 
-    fn prepare<R: Runtime>(
-        problem: &MatmulProblem,
-        device_settings: &DeviceSettings<R>,
-        expand_info: ExpandInfo<Self::Blueprint>,
-    ) -> Result<LaunchInfo<Self::Blueprint>, MatmulSetupError> {
-        let ExpandInfo { blueprint, dtypes } = expand_info;
-
-        <Self as Routine<RC>>::validate_blueprint(
+        Self::validate_blueprint(
             &device_settings.client,
             &blueprint,
             problem,
